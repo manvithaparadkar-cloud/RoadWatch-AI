@@ -1,4 +1,3 @@
-
 import sqlite3
 import hashlib
 import secrets
@@ -167,6 +166,36 @@ def init_db():
             "ALTER TABLE users ADD COLUMN registration_no TEXT"
         )
 
+    # City-based contractor access. Existing accounts are assigned to Mangaluru.
+    if "city" not in user_columns:
+        cursor.execute(
+            "ALTER TABLE users ADD COLUMN city TEXT DEFAULT 'Mangaluru'"
+        )
+
+    cursor.execute("""
+        UPDATE users
+        SET city = 'Mangaluru'
+        WHERE city IS NULL OR TRIM(city) = ''
+    """)
+
+    complaint_columns = [
+        row["name"]
+        for row in cursor.execute(
+            "PRAGMA table_info(complaints)"
+        ).fetchall()
+    ]
+
+    if "city" not in complaint_columns:
+        cursor.execute(
+            "ALTER TABLE complaints ADD COLUMN city TEXT DEFAULT 'Mangaluru'"
+        )
+
+    cursor.execute("""
+        UPDATE complaints
+        SET city = 'Mangaluru'
+        WHERE city IS NULL OR TRIM(city) = ''
+    """)
+
     # Preserve account ownership for citizen reports.
 
     report_columns = [
@@ -302,9 +331,10 @@ def register_contractor(
     representative_name,
     phone,
     password,
-    areas,
+    areas=None,
     company_address="",
-    registration_no=""
+    registration_no="",
+    city="Mangaluru"
 ):
 
     company_name = (company_name or "").strip()
@@ -315,6 +345,7 @@ def register_contractor(
     registration_no = (registration_no or "").strip()
 
     areas = list(dict.fromkeys(areas or []))
+    city = (city or "Mangaluru").strip()
 
     if (
         not company_name
@@ -323,9 +354,6 @@ def register_contractor(
         or not password
     ):
         return False, "Please complete all required fields."
-
-    if not areas:
-        return False, "Select at least one service area."
 
     if len(password) < 8:
         return False, "Password must contain at least 8 characters."
@@ -348,9 +376,10 @@ def register_contractor(
                 created_at,
                 company_name,
                 company_address,
-                registration_no
+                registration_no,
+                city
             )
-            VALUES (?, ?, ?, 'Worker', ?, ?, ?, ?)
+            VALUES (?, ?, ?, 'Worker', ?, ?, ?, ?, ?)
         """, (
             representative_name,
             phone,
@@ -358,11 +387,13 @@ def register_contractor(
             current_time(),
             company_name,
             company_address,
-            registration_no
+            registration_no,
+            city
         ))
 
         contractor_id = cursor.lastrowid
 
+        # Retain any legacy service-area selections for compatibility.
         for area in areas:
 
             cursor.execute("""
@@ -463,7 +494,8 @@ def authenticate_user(phone, password):
         "role": user["role"],
         "company_name": user["company_name"],
         "company_address": user["company_address"],
-        "registration_no": user["registration_no"]
+        "registration_no": user["registration_no"],
+        "city": user["city"] or "Mangaluru"
     }
 
 
@@ -518,7 +550,8 @@ def add_complaint(
     location,
     description,
     image_path,
-    user_id=None
+    user_id=None,
+    city="Mangaluru"
 ):
 
     conn = connect()
@@ -528,9 +561,10 @@ def add_complaint(
 
     submitted_area = normalize_text(area)
     submitted_location = normalize_text(location)
+    submitted_city = (city or "Mangaluru").strip()
 
     cursor.execute("""
-        SELECT id, area, location
+        SELECT id, area, location, city
         FROM complaints
         WHERE status != 'Completed'
         ORDER BY id DESC
@@ -543,6 +577,7 @@ def add_complaint(
         if (
             normalize_text(row["area"]) == submitted_area
             and normalize_text(row["location"]) == submitted_location
+            and normalize_text(row["city"]) == normalize_text(submitted_city)
         ):
             existing_complaint = row["id"]
             break
@@ -569,9 +604,10 @@ def add_complaint(
                 description,
                 image_path,
                 created_at,
-                updated_at
+                updated_at,
+                city
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             name,
             contact,
@@ -580,7 +616,8 @@ def add_complaint(
             description,
             image_path,
             now,
-            now
+            now,
+            submitted_city
         ))
 
         complaint_id = cursor.lastrowid
@@ -616,7 +653,7 @@ def add_complaint(
 # GET COMPLAINTS
 # ==================================================
 
-def get_complaints(area=None, status=None):
+def get_complaints(area=None, status=None, city=None):
 
     conn = connect()
 
@@ -626,6 +663,10 @@ def get_complaints(area=None, status=None):
     if area and area != "All Areas":
         query += " AND area = ?"
         values.append(area)
+
+    if city:
+        query += " AND city = ?"
+        values.append(city)
 
     if status and status != "All Statuses":
         query += " AND status = ?"
@@ -701,7 +742,7 @@ def claim_job(complaint_id, contractor_id):
         conn.execute("BEGIN IMMEDIATE")
 
         contractor = conn.execute("""
-            SELECT id, name, company_name, role, is_active
+            SELECT id, name, company_name, role, is_active, city
             FROM users
             WHERE id = ?
         """, (contractor_id,)).fetchone()
@@ -715,7 +756,7 @@ def claim_job(complaint_id, contractor_id):
             return False, "Contractor account is not valid."
 
         complaint = conn.execute("""
-            SELECT id, area, status
+            SELECT id, area, city, status
             FROM complaints
             WHERE id = ?
         """, (complaint_id,)).fetchone()
@@ -728,19 +769,12 @@ def claim_job(complaint_id, contractor_id):
             conn.rollback()
             return False, "This complaint is already completed."
 
-        area_access = conn.execute("""
-            SELECT 1
-            FROM worker_areas
-            WHERE worker_id = ?
-            AND area = ?
-        """, (
-            contractor_id,
-            complaint["area"]
-        )).fetchone()
+        contractor_city = contractor["city"] or "Mangaluru"
+        complaint_city = complaint["city"] or "Mangaluru"
 
-        if area_access is None:
+        if normalize_text(contractor_city) != normalize_text(complaint_city):
             conn.rollback()
-            return False, "This complaint is outside your service areas."
+            return False, "This complaint is outside your registered city."
 
         existing_claim = conn.execute("""
             SELECT contractor_id

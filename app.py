@@ -734,7 +734,7 @@ if user is None:
 
         st.write(
             "Create a company account to access and manage "
-            "road repair jobs in your registered service areas."
+            "road repair jobs across your registered city."
         )
 
         with st.form("contractor_registration_form"):
@@ -767,9 +767,14 @@ if user is None:
                 type="password"
             )
 
-            selected_areas = st.multiselect(
-                "Select your service areas *",
-                AREAS
+            service_city = st.selectbox(
+                "City where your company provides services",
+                ["Mangaluru"]
+            )
+
+            st.caption(
+                "Your company will automatically see all available "
+                "road repair jobs across this city."
             )
 
             submitted = st.form_submit_button(
@@ -790,9 +795,10 @@ if user is None:
                         representative_name,
                         phone,
                         password,
-                        selected_areas,
+                        [],
                         company_address,
-                        registration_no
+                        registration_no,
+                        service_city
                     )
 
                     if success:
@@ -913,7 +919,8 @@ if user is not None and user["role"] == "Citizen":
                         location.strip(),
                         description.strip(),
                         image_path,
-                        user_id=user["id"]
+                        user_id=user["id"],
+                        city="Mangaluru"
                     )
 
                     conn = database.connect()
@@ -1108,248 +1115,239 @@ if user is not None and user["role"] == "Worker":
 
     st.caption(f"Registered contact: {user['phone']}")
 
-    assigned_areas = database.get_worker_areas(user["id"])
+    st.markdown(
+        f"### 📍 Service City: {user.get('city') or 'Mangaluru'}"
+    )
+    st.caption(
+        "All unclaimed road repair jobs across Mangaluru are shown below. "
+        "You do not need to select or search individual localities."
+    )
+    st.divider()
 
-    if not assigned_areas:
+    available_tab, my_jobs_tab, history_tab = st.tabs([
+        "🔍 Available Repair Jobs",
+        "🛠️ My Active Jobs",
+        "📁 Completed Jobs"
+    ])
 
-        st.warning(
-            "Your account has no service areas."
+    all_complaints = database.get_complaints(city=user.get("city") or "Mangaluru")
+
+    claimed_ids = database.get_claimed_complaint_ids()
+
+    my_jobs = database.get_worker_jobs(user["id"])
+
+    active_jobs = [
+        job for job in my_jobs
+        if job["status"] != "Completed"
+    ]
+
+    completed_jobs = [
+        job for job in my_jobs
+        if job["status"] == "Completed"
+    ]
+
+    available = [
+        complaint
+        for complaint in all_complaints
+        if (
+            complaint.get("city", "Mangaluru") == (user.get("city") or "Mangaluru")
+            and complaint["status"] != "Completed"
+            and complaint["id"] not in claimed_ids
+        )
+    ]
+
+    available = sort_by_maintenance_priority(available)
+
+    # -------------------------------------------------
+    # CONTRACTOR METRICS
+    # -------------------------------------------------
+
+    metric1, metric2, metric3 = st.columns(3)
+
+    metric1.metric("Available Jobs", len(available))
+    metric2.metric("Active Jobs", len(active_jobs))
+    metric3.metric("Completed Jobs", len(completed_jobs))
+
+    # -------------------------------------------------
+    # AVAILABLE REPAIR JOBS
+    # -------------------------------------------------
+
+    with available_tab:
+
+        st.subheader("Available Road Repair Jobs")
+
+        st.caption(
+            "Jobs are prioritised by severity, number of "
+            "citizen reports and submission time."
         )
 
-    else:
+        if not available:
 
-        st.markdown("### Your Registered Service Areas")
-
-        for area in assigned_areas:
-            st.markdown(f"`📍 {area}`", unsafe_allow_html=True)
-
-        st.divider()
-
-        available_tab, my_jobs_tab, history_tab = st.tabs([
-            "🔍 Available Repair Jobs",
-            "🛠️ My Active Jobs",
-            "📁 Completed Jobs"
-        ])
-
-        all_complaints = database.get_complaints()
-
-        claimed_ids = database.get_claimed_complaint_ids()
-
-        my_jobs = database.get_worker_jobs(user["id"])
-
-        active_jobs = [
-            job for job in my_jobs
-            if job["status"] != "Completed"
-        ]
-
-        completed_jobs = [
-            job for job in my_jobs
-            if job["status"] == "Completed"
-        ]
-
-        available = [
-            complaint
-            for complaint in all_complaints
-            if (
-                complaint["area"] in assigned_areas
-                and complaint["status"] != "Completed"
-                and complaint["id"] not in claimed_ids
-            )
-        ]
-
-        available = sort_by_maintenance_priority(available)
-
-        # -------------------------------------------------
-        # CONTRACTOR METRICS
-        # -------------------------------------------------
-
-        metric1, metric2, metric3 = st.columns(3)
-
-        metric1.metric("Available Jobs", len(available))
-        metric2.metric("Active Jobs", len(active_jobs))
-        metric3.metric("Completed Jobs", len(completed_jobs))
-
-        # -------------------------------------------------
-        # AVAILABLE REPAIR JOBS
-        # -------------------------------------------------
-
-        with available_tab:
-
-            st.subheader("Available Road Repair Jobs")
-
-            st.caption(
-                "Jobs are prioritised by severity, number of "
-                "citizen reports and submission time."
+            st.info(
+                "There are currently no unclaimed complaints "
+                "in your registered service areas."
             )
 
-            if not available:
+        else:
 
-                st.info(
-                    "There are currently no unclaimed complaints "
-                    "in your registered service areas."
-                )
+            for position, complaint in enumerate(
+                available,
+                start=1
+            ):
 
-            else:
-
-                for position, complaint in enumerate(
-                    available,
-                    start=1
+                with st.expander(
+                    f"#{position} | Complaint #{complaint['id']} | "
+                    f"{complaint['area']} | "
+                    f"{maintenance_label(complaint)}"
                 ):
 
-                    with st.expander(
-                        f"#{position} | Complaint #{complaint['id']} | "
-                        f"{complaint['area']} | "
-                        f"{maintenance_label(complaint)}"
+                    show_complaint(complaint)
+
+                    st.success(
+                        "This repair job is available to claim."
+                    )
+
+                    if st.button(
+                        "Claim Repair Job",
+                        key=f"claim_{complaint['id']}",
+                        use_container_width=True
                     ):
 
-                        show_complaint(complaint)
-
-                        st.success(
-                            "This repair job is available to claim."
+                        success, message = database.claim_job(
+                            complaint["id"],
+                            user["id"]
                         )
 
-                        if st.button(
-                            "Claim Repair Job",
-                            key=f"claim_{complaint['id']}",
-                            use_container_width=True
-                        ):
+                        if success:
 
-                            success, message = database.claim_job(
-                                complaint["id"],
-                                user["id"]
-                            )
+                            st.success(message)
+                            st.rerun()
 
-                            if success:
+                        else:
 
-                                st.success(message)
-                                st.rerun()
+                            st.error(message)
 
-                            else:
+    # -------------------------------------------------
+    # MY ACTIVE JOBS
+    # -------------------------------------------------
 
-                                st.error(message)
+    with my_jobs_tab:
 
-        # -------------------------------------------------
-        # MY ACTIVE JOBS
-        # -------------------------------------------------
+        st.subheader("My Active Repair Jobs")
 
-        with my_jobs_tab:
+        active_jobs = sort_by_maintenance_priority(active_jobs)
 
-            st.subheader("My Active Repair Jobs")
+        if not active_jobs:
 
-            active_jobs = sort_by_maintenance_priority(active_jobs)
+            st.info(
+                "You have not claimed any active repair jobs."
+            )
 
-            if not active_jobs:
+        else:
 
-                st.info(
-                    "You have not claimed any active repair jobs."
-                )
+            for job in active_jobs:
 
-            else:
+                with st.expander(
+                    f"Complaint #{job['id']} | "
+                    f"{job['area']} | {job['status']}"
+                ):
 
-                for job in active_jobs:
+                    show_complaint(job)
 
-                    with st.expander(
-                        f"Complaint #{job['id']} | "
-                        f"{job['area']} | {job['status']}"
+                    st.write(
+                        f"**Responsible company:** "
+                        f"{job['claiming_company']}"
+                    )
+
+                    current_status = job["status"]
+
+                    if current_status not in STATUSES:
+                        current_status = "Pending"
+
+                    new_status = st.selectbox(
+                        "Repair progress",
+                        STATUSES,
+                        index=STATUSES.index(current_status),
+                        key=f"status_{job['id']}"
+                    )
+
+                    repair_photo = None
+
+                    if new_status == "Completed":
+
+                        repair_photo = st.file_uploader(
+                            "Upload after-repair photograph",
+                            type=["jpg", "jpeg", "png"],
+                            key=f"repair_{job['id']}"
+                        )
+
+                        st.caption(
+                            "An after-repair photograph is required "
+                            "before completion."
+                        )
+
+                    if st.button(
+                        "Save Repair Progress",
+                        key=f"save_{job['id']}",
+                        use_container_width=True
                     ):
 
-                        show_complaint(job)
+                        repair_path = None
 
-                        st.write(
-                            f"**Responsible company:** "
-                            f"{job['claiming_company']}"
-                        )
+                        if repair_photo is not None:
 
-                        current_status = job["status"]
-
-                        if current_status not in STATUSES:
-                            current_status = "Pending"
-
-                        new_status = st.selectbox(
-                            "Repair progress",
-                            STATUSES,
-                            index=STATUSES.index(current_status),
-                            key=f"status_{job['id']}"
-                        )
-
-                        repair_photo = None
-
-                        if new_status == "Completed":
-
-                            repair_photo = st.file_uploader(
-                                "Upload after-repair photograph",
-                                type=["jpg", "jpeg", "png"],
-                                key=f"repair_{job['id']}"
+                            repair_path = save_image(
+                                repair_photo,
+                                "repair"
                             )
 
-                            st.caption(
-                                "An after-repair photograph is required "
-                                "before completion."
-                            )
-
-                        if st.button(
-                            "Save Repair Progress",
-                            key=f"save_{job['id']}",
-                            use_container_width=True
-                        ):
-
-                            repair_path = None
-
-                            if repair_photo is not None:
-
-                                repair_path = save_image(
-                                    repair_photo,
-                                    "repair"
-                                )
-
-                            success, message = database.update_status(
-                                job["id"],
-                                new_status,
-                                company,
-                                repair_path,
-                                contractor_id=user["id"]
-                            )
-
-                            if success:
-
-                                st.success(message)
-                                st.rerun()
-
-                            else:
-
-                                st.error(message)
-
-        # -------------------------------------------------
-        # COMPLETED JOB HISTORY
-        # -------------------------------------------------
-
-        with history_tab:
-
-            st.subheader("Completed Repair History")
-
-            if not completed_jobs:
-
-                st.info(
-                    "You have not completed any repair jobs yet."
-                )
-
-            else:
-
-                for job in completed_jobs:
-
-                    with st.expander(
-                        f"Complaint #{job['id']} | "
-                        f"{job['area']} | Completed"
-                    ):
-
-                        show_complaint(job)
-
-                        st.write(
-                            f"**Company:** {job['claiming_company']}"
+                        success, message = database.update_status(
+                            job["id"],
+                            new_status,
+                            company,
+                            repair_path,
+                            contractor_id=user["id"]
                         )
 
-                        st.success("Repair marked as completed.")
+                        if success:
 
+                            st.success(message)
+                            st.rerun()
+
+                        else:
+
+                            st.error(message)
+
+    # -------------------------------------------------
+    # COMPLETED JOB HISTORY
+    # -------------------------------------------------
+
+    with history_tab:
+
+        st.subheader("Completed Repair History")
+
+        if not completed_jobs:
+
+            st.info(
+                "You have not completed any repair jobs yet."
+            )
+
+        else:
+
+            for job in completed_jobs:
+
+                with st.expander(
+                    f"Complaint #{job['id']} | "
+                    f"{job['area']} | Completed"
+                ):
+
+                    show_complaint(job)
+
+                    st.write(
+                        f"**Company:** {job['claiming_company']}"
+                    )
+
+                    st.success("Repair marked as completed.")
 
 # =====================================================
 # 13. LEGACY ADMIN ACCOUNT BLOCK
